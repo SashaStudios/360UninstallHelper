@@ -33,3 +33,28 @@ if ($env:OS -eq 'Windows_NT') {
     & $copy /check
     Expect $LASTEXITCODE 0
 }
+
+$fixture=Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+$null=[IO.Directory]::CreateDirectory($fixture)
+try {
+    Expect (Test-PlainPath $fixture) $true
+    Expect (Test-PlainPath (Join-Path $fixture 'missing')) $true
+    Expect (Test-Orphan (Join-Path $fixture 'other.lnk')) $false
+    Expect (Test-Orphan (Join-Path $fixture '360 Total Security.lnk')) $false
+} finally { [IO.Directory]::Delete($fixture,$false) }
+
+function Get-Snapshot { [pscustomobject]@{Errors=$errCount;Apps=$mockApps;Folders=0} }
+function Get-Leftovers { $script:scans++; [pscustomobject]@{Kind='Link';Path='example'} }
+function Read-Host { return 'нет' }
+$scans=0
+$mockApps=@()
+$errCount=1
+Invoke-Tidy
+Expect $scans 0
+$errCount=0
+$mockApps=@([pscustomobject]@{State='Missing'})
+Invoke-Tidy
+Expect $scans 0
+$mockApps=@()
+Invoke-Tidy
+Expect $scans 1
