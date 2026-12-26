@@ -1,0 +1,15 @@
+name: Windows checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate single-file launcher and diagnostic cases
+        shell: powershell
+        run: ./tests/Windows.ps1
