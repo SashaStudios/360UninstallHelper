@@ -78,7 +78,7 @@ function Get-Result($s) {
 }
 
 function Format-Report($s,$code) {
-    '360 Uninstall Helper 0.2 | '+(Get-Date -Format 'yyyy-MM-dd HH:mm')
+    '360 Uninstall Helper 1.0 | '+(Get-Date -Format 'yyyy-MM-dd HH:mm')
     'Windows: '+[Environment]::OSVersion.Version.ToString()
     if ($null -ne $code) {
         'WinGet: '+$code+' (0x'+([int]$code).ToString('X8')+')'
@@ -121,6 +121,76 @@ function Invoke-Wizard {
     $script:lastCode=[int]$LASTEXITCODE
     Show-Report (Get-Snapshot)
 }
+
+function Test-PlainPath([string]$path) {
+    $p=[IO.Path]::GetFullPath($path)
+    while ($p) {
+        try {
+            if ([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint) { return $false }
+        } catch [IO.FileNotFoundException] {
+        } catch [IO.DirectoryNotFoundException] {
+        } catch { return $false }
+        $p=[IO.Path]::GetDirectoryName($p)
+    }
+    return $true
+}
+
+function Test-Orphan([string]$file) {
+    if ([IO.Path]::GetFileName($file) -ne '360 Total Security.lnk') { return $false }
+    if (!(Test-PlainPath $file) -or ![IO.File]::Exists($file)) { return $false }
+    $shell=New-Object -ComObject WScript.Shell
+    $target=$shell.CreateShortcut($file).TargetPath
+    if ($target -notmatch '^[a-z]:\\.+\\360\\(?:Total Security|360 Total Security)\\[^\\]+\.exe$') { return $false }
+    if ((Get-CommandState ('"'+$target+'"')) -ne 'Missing') { return $false }
+    return (Test-PlainPath $target)
+}
+
+function Get-Leftovers {
+    $desktop=[Environment]::GetFolderPath('DesktopDirectory')
+    $programs=[Environment]::GetFolderPath('Programs')
+    $roots=@($desktop,$programs)
+    if ($programs) { $roots+=Join-Path $programs $title }
+    foreach ($root in $roots) {
+        if (!$root -or $root -notmatch '^[a-z]:\\') { continue }
+        $link=Join-Path $root ($title+'.lnk')
+        if (Test-Orphan $link) { [pscustomobject]@{Kind='Link';Path=$link} }
+    }
+    $bases=@($programs,[Environment]::GetFolderPath('LocalApplicationData'),[Environment]::GetFolderPath('ApplicationData'))
+    foreach ($dir in $bases) {
+        if (!$dir -or $dir -notmatch '^[a-z]:\\') { continue }
+        $path=Join-Path $dir $title
+        if ((Test-PlainPath $path) -and [IO.Directory]::Exists($path) -and [IO.Directory]::GetFileSystemEntries($path).Length -eq 0) {
+            [pscustomobject]@{Kind='Empty';Path=$path}
+        }
+    }
+}
+
+function Invoke-Tidy {
+    if ((Get-Result (Get-Snapshot)) -ne 0) {
+        Write-Host 'Очистка недоступна. Осталась запись 360 или проверка неполная. Выберите 2.'
+        return
+    }
+    $items=@(Get-Leftovers)
+    if (!$items.Count) { Write-Host 'Подходящих пустых папок и нерабочих ярлыков нет.'; return }
+    foreach ($item in $items) { Write-Host ('  '+$item.Path) }
+    Write-Host 'Восстановление через Корзину Windows. Продолжайте только после удаления 360 и перезагрузки.'
+    if ((Read-Host 'Переместить перечисленные объекты в Корзину? Введите ДА') -ne 'ДА') { return }
+    Add-Type -AssemblyName Microsoft.VisualBasic
+    $done=0
+    foreach ($item in $items) {
+        if ((Get-Result (Get-Snapshot)) -ne 0) { Write-Host 'Состояние изменилось. Остановка.'; break }
+        $valid=@(Get-Leftovers | Where-Object { $_.Path -eq $item.Path -and $_.Kind -eq $item.Kind })
+        if ($valid.Count -ne 1) { Write-Host ('Пропуск: '+$item.Path); continue }
+        if ($item.Kind -eq 'Link') {
+            [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($item.Path,'AllDialogs','SendToRecycleBin','ThrowException')
+        } elseif ($item.Kind -eq 'Empty') {
+            [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($item.Path,'AllDialogs','SendToRecycleBin','ThrowException')
+        }
+        if (!(Test-Path -LiteralPath $item.Path)) { $done++ }
+    }
+    Write-Host "Убрано объектов: $done из $($items.Count)."
+}
+
 # END-FUNCTIONS
 if ($env:H360_MODE -eq 'check') {
     $state=Get-Snapshot
@@ -129,12 +199,13 @@ if ($env:H360_MODE -eq 'check') {
 }
 if ($env:H360_MODE -ne 'menu') { Write-Host '360Helper.cmd [/check]'; exit 1 }
 while ($true) {
-    Write-Host "`n360 Uninstall Helper   0.2   /   SashaStudios" -ForegroundColor Cyan
+    Write-Host "`n360 Uninstall Helper   1.0   /   SashaStudios" -ForegroundColor Cyan
     Write-Host '  1  Проверить и запустить мастер 360 Total Security'
     Write-Host '  2  Только диагностика и отчёт'
     Write-Host '  3  Открыть список программ Windows'
     Write-Host '  4  Помощь Microsoft при ошибке удаления'
     Write-Host '  5  Инструкция 360'
+    Write-Host '  6  Проверить остатки после перезагрузки и выбрать очистку'
     Write-Host '  0  Выход'
     try {
         switch (Read-Host 'Выбор') {
@@ -143,8 +214,9 @@ while ($true) {
             '3' { Start-Process "$env:SystemRoot\System32\control.exe" -ArgumentList 'appwiz.cpl' }
             '4' { Start-Process $fix }
             '5' { Start-Process $guide }
+            '6' { Invoke-Tidy }
             '0' { exit 0 }
-            default { Write-Host 'Введите цифру от 0 до 5.' }
+            default { Write-Host 'Введите цифру от 0 до 6.' }
         }
     } catch { Write-Host $_.Exception.Message -ForegroundColor Yellow }
 }
